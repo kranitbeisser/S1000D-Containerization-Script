@@ -25,8 +25,7 @@ The **S1000D Containerization Script** automates the aggregation of these relate
 - **Automated Reference Retargeting**: Updates both source DMs and third-party referencing DMs to point to new container DMs, including language inheritance and DMC-core matching.
 - **Multi-Category Output Organization**:
   - `01_unchanged`: Modules requiring no modifications.
-  - `02_modified_source`: Containerized member modules with updated headers or references.
-  - `03_modified_other`: External modules whose references were updated to point to the new container.
+  - `02_changed_reference`: Modules with updated references or reference attributes.
   - `04_new_container`: Newly created container Data Modules.
 - **Strict Configuration Schema**: Validated via JSON Schema (`container_config.schema.json`) with editor autocompletion.
 
@@ -54,7 +53,7 @@ python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/outpu
 
 ### Input Validation Only
 
-Verify input modules for broken links, syntax errors, and missing targets without creating or altering any files:
+Verify input modules for broken links, syntax errors, and missing targets without altering XML files. Logs and an HTML report are written to `--logs_dir` (default: `./logs`):
 
 ```sh
 python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/output_dms" --validate-input
@@ -97,6 +96,18 @@ Key options include:
 For the complete specification of all configuration parameters and their default values, see [`CONFIG_GUIDE.md`](CONFIG_GUIDE.md).
 
 ---
+
+## Quality checks and failure behavior
+
+Run regression tests with `python -m unittest discover -s tests -v`.
+See [QUALITY_REVIEW.md](QUALITY_REVIEW.md) for fixed defects, remaining findings,
+and the limits of the current validation.
+
+Input and output directory trees must not overlap. Input XML basenames must be
+unique across subdirectories, including case differences. Invalid XML and name
+collisions stop generation before existing output is cleaned. Errors during
+processing or validation produce a nonzero exit code; warnings alone do not.
+Output is not transactional yet: a runtime failure can leave partial results.
 
 ## License
 

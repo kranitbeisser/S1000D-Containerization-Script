@@ -432,6 +432,7 @@ def write_xml_file(tree: etree._Element, header: str, output_path: Path, pretty_
         logging.debug(f"Successfully wrote XML file to {output_path}")
     except Exception as e:
         logging.error(f"Failed to write XML file to {output_path}: {e}")
+        raise
         
 def parse_dmc_from_filename(filename: str) -> Optional[Dmc]:
     """
@@ -449,7 +450,7 @@ def parse_dmc_from_filename(filename: str) -> Optional[Dmc]:
         r"(?:-(?P<lc>[A-Z0-9]{4}))?_"
         r"(?P<iss>\d{3})-(?P<inw>\d{2})_(?P<lang>[a-zA-Z]{2}[-_][a-zA-Z]{2})\.xml", re.IGNORECASE
     )
-    match = pattern.match(filename)
+    match = pattern.fullmatch(filename)
     if not match:
         logging.warning(f"Filename '{filename}' does not match S1000D DMC pattern.")
         return None
@@ -795,8 +796,7 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
         
     _, primary_tree = read_xml_file(primary_target_path)
     if primary_tree is None:
-        logging.error(f"Cannot create container, failed to parse primary target {primary_target_path}")
-        return
+        raise ValueError(f"Cannot parse primary target {primary_target_path}")
 
     XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
     nsmap = {k: v for k, v in primary_tree.nsmap.items() if k}
@@ -848,12 +848,8 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
                 "skillLevel": old_dm_status.find(".//skillLevel")
             }
             aggregated_applic = aggregate_applicability(sorted_files)
-            dr_elem = etree.Element("dataRestrictions")
-            ri_elem = etree.SubElement(dr_elem, "restrictionInstructions")
-            etree.SubElement(ri_elem, "dataDistribution")
-            ec_elem = etree.SubElement(ri_elem, "exportControl", exportRegulationType="exp00")
-            ers_elem = etree.SubElement(ec_elem, "exportRegistrationStmt")
-            etree.SubElement(ers_elem, "simplePara")
+            # Do not invent distribution or export-control declarations.
+            dr_elem = old_dm_status.find("dataRestrictions")
             rfu_elems = []
             if config.use_fixed_reason_for_update:
                 rfu_elem = etree.Element("reasonForUpdate")
@@ -867,7 +863,8 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
                     rfu_elems.append(deepcopy(old_rfu))
             
             if elements_to_keep["security"] is not None: new_dm_status.append(elements_to_keep["security"])
-            new_dm_status.append(dr_elem)
+            if dr_elem is not None:
+                new_dm_status.append(deepcopy(dr_elem))
             if elements_to_keep["logo"] is not None: new_dm_status.append(elements_to_keep["logo"])
             if elements_to_keep["responsiblePartnerCompany"] is not None: new_dm_status.append(elements_to_keep["responsiblePartnerCompany"])
             if elements_to_keep["originator"] is not None: new_dm_status.append(elements_to_keep["originator"])
@@ -880,9 +877,6 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
                 
             if elements_to_keep["brexDmRef"] is not None: new_dm_status.append(elements_to_keep["brexDmRef"])
             for qa in elements_to_keep["qualityAssurance"]:
-                first_ver = qa.find(".//firstVerification")
-                if first_ver is not None:
-                    first_ver.set("verificationType", "tabtop")
                 new_dm_status.append(qa)
             if elements_to_keep["skillLevel"] is not None: new_dm_status.append(elements_to_keep["skillLevel"])
             for rfu_elem in rfu_elems:
@@ -982,7 +976,7 @@ def update_dm_references(source_path: Path, container_map: Dict[Tuple, Dmc], out
     """
     header, tree = read_xml_file(source_path)
     if tree is None:
-        return
+        raise ValueError(f"Cannot parse source {source_path}")
 
     source_dmc = parse_dmc_from_filename(source_path.name)
     if source_dmc is None:
@@ -1037,7 +1031,8 @@ def update_dm_references(source_path: Path, container_map: Dict[Tuple, Dmc], out
                         )
 
                         ref_grouping_key = ref_dmc.get_grouping_key(use_container_info_code=True)
-                        points_to_container = ref_grouping_key in container_map
+                        points_to_container = (ref_grouping_key in container_map and
+                                               ref_dmc.info_code not in config.excluded_info_codes)
 
                         if points_to_container:
                             container_dmc = container_map[ref_grouping_key]
@@ -1135,14 +1130,6 @@ def run_validation(all_files: List[Path], group_key_to_container: Dict[Tuple, Dm
                 dmc.info_code_variant, dmc.item_location_code, dmc.learn_code,
                 dmc.learn_event_code, dmc.language.upper()
             ))
-            # Generic signature
-            available_dmcs.add((
-                dmc.model_ident_code, dmc.system_diff_code, dmc.system_code,
-                dmc.sub_system_code, dmc.sub_sub_system_code, dmc.assy_code,
-                dmc.disassy_code, dmc.disassy_code_variant, dmc.info_code,
-                dmc.info_code_variant, dmc.item_location_code, dmc.learn_code,
-                dmc.learn_event_code, "*"
-            ))
     
     with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Validator") as executor:
         future_to_file = {executor.submit(validate_single_dm, f, all_filenames, available_dmcs, group_key_to_container): f for f in all_files}
@@ -1153,8 +1140,12 @@ def run_validation(all_files: List[Path], group_key_to_container: Dict[Tuple, Dm
                     issues.extend(file_issues)
             except Exception as e:
                 logging.error(f"Error during validation of {future_to_file[future].name}: {e}")
+                issues.append(ValidationIssue(
+                    source_file=future_to_file[future].name, line_number=0,
+                    severity="ERROR", problem_type="VALIDATION_ERROR", details=str(e)
+                ))
     
-    return issues
+    return sorted(issues, key=lambda i: (i.source_file, i.line_number, i.problem_type, i.details))
 
 def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs: Set[Tuple], group_key_to_container: Dict[Tuple, Dmc]) -> List[ValidationIssue]:
     """Performs all validation checks for a single data module."""
@@ -1231,7 +1222,7 @@ def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs:
                     ref_dmc.info_code_variant, ref_dmc.item_location_code, ref_dmc.learn_code,
                     ref_dmc.learn_event_code, language.upper()
                 )
-                link_exists = (dmc_sig in available_dmcs or (dmc_sig[:-1] + ("*",)) in available_dmcs)
+                link_exists = dmc_sig in available_dmcs
 
             if not link_exists:
                 ref_label = ref_dmc.to_filename() if has_issue_info else (
@@ -1251,7 +1242,8 @@ def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs:
             # Only checked for regular (non-container) Data Modules within the content section
             if file_dmc is not None and not is_container and is_in_content:
                 ref_grouping_key = ref_dmc.get_grouping_key(use_container_info_code=True)
-                if ref_grouping_key in group_key_to_container:
+                if (ref_grouping_key in group_key_to_container and
+                        ref_dmc.info_code not in config.excluded_info_codes):
                     container_dmc = group_key_to_container[ref_grouping_key]
                     # Check if reference is ALREADY pointing to the container
                     is_already_container = (
@@ -1287,7 +1279,8 @@ def generate_html_report(issues: List[ValidationIssue], log_dir: Path, scanned_f
     report_path = log_dir / "validation_report.html"
     logging.info(f"Generating HTML validation report at: {report_path}")
 
-    issues_json = json.dumps([asdict(issue) for issue in issues])
+    # HTML parses script end tags before JavaScript parses string literals.
+    issues_json = json.dumps([asdict(issue) for issue in issues]).replace("<", "\\u003c")
 
     html_template = f"""
 <!DOCTYPE html>
@@ -1467,7 +1460,7 @@ def main():
     parser.add_argument("-c", "--config", type=Path, default=Path("./container_config.json"), help="Path to the JSON configuration file.")
     parser.add_argument("--logs_dir", type=Path, default=Path("./logs"), help="Path to the directory for log files.")
     parser.add_argument("--debug", action="store_true", help="Enable verbose debug logging.")
-    parser.add_argument("--validate-input", action="store_true", help="Run in validation-only mode on the input data. No files will be created or modified.")
+    parser.add_argument("--validate-input", action="store_true", help="Validate input without changing XML files. Writes logs and a validation report.")
     parser.add_argument("--create-single-dm-containers", action="store_true", help="Create a container even for single, non-grouped data modules. Overrides the config variable.")
     
     args = parser.parse_args()
@@ -1494,8 +1487,12 @@ def main():
         if resolved_input in resolved_output.parents:
             logging.error(f"Output directory cannot be inside input directory: {args.output_dir}")
             sys.exit(1)
+        if resolved_output in resolved_input.parents:
+            logging.error(f"Output directory cannot contain input directory: {args.output_dir}")
+            sys.exit(1)
     except Exception as e:
-        logging.debug(f"Path resolution check warning: {e}")
+        logging.error(f"Cannot safely resolve input/output paths: {e}")
+        sys.exit(1)
 
     output_dirs = {
         "unchanged": args.output_dir / "01_unchanged",
@@ -1531,21 +1528,46 @@ def main():
         issues = run_validation(all_source_files, group_key_to_container_dmc)
         generate_html_report(issues, args.logs_dir, len(all_source_files))
         logging.info("Input validation complete. Report generated. Exiting.")
-        sys.exit(0)
+        sys.exit(1 if any(i.severity == "ERROR" for i in issues) else 0)
 
     # --- Generation and Update Mode ---
+    # Validate the complete input before removing any previous output. Flattening
+    # subdirectories into category folders requires globally unique basenames.
+    all_source_files = sorted(args.input_dir.rglob("*.xml"))
+    seen_names = {}
+    input_errors = []
+    for source in all_source_files:
+        name = source.name.casefold()
+        if name in seen_names:
+            input_errors.append(f"Duplicate output filename: {seen_names[name]} and {source}")
+        seen_names[name] = source
+        _, tree = read_xml_file(source)
+        if tree is None:
+            input_errors.append(f"Unreadable or malformed XML: {source}")
+    if input_errors:
+        for error in input_errors:
+            logging.error(error)
+        sys.exit(1)
+
     logging.info(f"Output directory: {args.output_dir}")
+    for d in output_dirs.values():
+        # Reject linked category directories before deleting files through them.
+        if d.resolve().parent != resolved_output:
+            logging.error(f"Output category resolves outside output directory: {d}")
+            sys.exit(1)
     for d in output_dirs.values():
         d.mkdir(parents=True, exist_ok=True)
         for stale_file in d.glob("*.xml"):
             try:
                 stale_file.unlink()
             except Exception as e:
-                logging.warning(f"Failed to remove stale output file {stale_file}: {e}")
+                logging.error(f"Failed to remove stale output file {stale_file}: {e}")
+                sys.exit(1)
     
     if not dm_groups:
         logging.info("No groups found for containerization. Proceeding to reference update scan.")
     
+    generation_failed = False
     try:
         with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Container-Gen") as executor:
             futures = {executor.submit(create_container_dm, files, group_key_to_container_dmc[key], output_dirs["new_container"]) for key, files in dm_groups.items()}
@@ -1554,13 +1576,18 @@ def main():
                     future.result()
                 except Exception as e:
                     logging.error(f"An error occurred during container generation: {e}")
+                    generation_failed = True
     except KeyboardInterrupt:
         logging.warning("Container generation interrupted by user. Shutting down...")
         executor.shutdown(wait=False, cancel_futures=True)
         sys.exit(1)
 
+    if generation_failed:
+        logging.error("Container generation failed; reference updates will not run.")
+        sys.exit(1)
+
     logging.info("Starting reference update process...")
-    all_source_files = list(args.input_dir.rglob("*.xml"))
+    update_failed = False
     
     non_container_source_files = []
     for f in all_source_files:
@@ -1578,6 +1605,7 @@ def main():
                     shutil.copy(f, output_dirs["unchanged"] / f.name)
                 except Exception as e:
                     logging.error(f"Failed to copy existing container {f.name} to unchanged directory: {e}")
+                    update_failed = True
 
     try:
         with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Ref-Update") as executor:
@@ -1587,6 +1615,7 @@ def main():
                     future.result()
                 except Exception as e:
                     logging.error(f"An error occurred during reference update: {e}")
+                    update_failed = True
     except KeyboardInterrupt:
         logging.warning("Reference updates interrupted by user. Shutting down...")
         executor.shutdown(wait=False, cancel_futures=True)
@@ -1598,6 +1627,8 @@ def main():
     output_issues = run_validation(all_output_files, group_key_to_container_dmc)
     generate_html_report(output_issues, args.logs_dir, len(all_output_files))
     logging.info("Script execution and final validation complete.")
+    if update_failed or any(i.severity == "ERROR" for i in output_issues):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
