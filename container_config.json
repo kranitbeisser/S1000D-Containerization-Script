@@ -25,5 +25,13 @@
   "remove_language_from_content_refs": true,
   "remove_ident_extension_from_content_refs": true,
   "remove_applic_ref_id_from_content_refs": true,
-  "generate_applic_display_text": true
+  "generate_applic_display_text": true,
+  "on_group_conflict": "abort",
+  "universal_applic_texts": ["All"],
+  "existing_container_issue": "increment",
+  "preserve_status_elements": [],
+  "retarget_fragment_refs": false,
+  "update_pm_references": true,
+  "flush_output_to_disk": true,
+  "max_workers": null
 }

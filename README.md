@@ -25,8 +25,7 @@ The **S1000D Containerization Script** automates the aggregation of these relate
 - **Automated Reference Retargeting**: Updates both source DMs and third-party referencing DMs to point to new container DMs, including language inheritance and DMC-core matching.
 - **Multi-Category Output Organization**:
   - `01_unchanged`: Modules requiring no modifications.
-  - `02_modified_source`: Containerized member modules with updated headers or references.
-  - `03_modified_other`: External modules whose references were updated to point to the new container.
+  - `02_changed_reference`: Modules with updated references or reference attributes.
   - `04_new_container`: Newly created container Data Modules.
 - **Strict Configuration Schema**: Validated via JSON Schema (`container_config.schema.json`) with editor autocompletion.
 
@@ -34,7 +33,7 @@ The **S1000D Containerization Script** automates the aggregation of these relate
 
 ## Requirements
 
-- **Python 3.8+**
+- **Python 3.9+**
 - **lxml**: Fast XML processing library
   ```sh
   pip install lxml
@@ -54,7 +53,7 @@ python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/outpu
 
 ### Input Validation Only
 
-Verify input modules for broken links, syntax errors, and missing targets without creating or altering any files:
+Verify input modules for broken links, syntax errors, and missing targets without altering XML files. Logs and an HTML report are written to `--logs_dir` (default: `./logs`):
 
 ```sh
 python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/output_dms" --validate-input
@@ -74,6 +73,15 @@ To generate container DMs even for single-member groups:
 
 ```sh
 python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/output_dms" --create-single-dm-containers
+```
+
+### Publication Modules
+
+`update_pm_references` in `container_config.json` decides whether publication modules (`PMC-*`) reference the
+containers (`true`, as shipped) or stay unchanged (`false`). To choose differently for a single run:
+
+```sh
+python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/output_dms" --no-update-pm-references
 ```
 
 ---
@@ -97,6 +105,25 @@ Key options include:
 For the complete specification of all configuration parameters and their default values, see [`CONFIG_GUIDE.md`](CONFIG_GUIDE.md).
 
 ---
+
+## Quality checks and failure behavior
+
+The [technical specification](SPECIFICATION.md) defines the current behavior,
+interfaces, limitations and acceptance criteria for subsequent patches.
+
+Run regression tests with `python -m unittest discover -s tests -v`.
+See [QUALITY_REVIEW.md](QUALITY_REVIEW.md) for fixed defects, remaining findings,
+and the limits of the current validation.
+
+Input and output directory trees must not overlap. Input XML basenames must be
+unique across subdirectories, including case differences. Invalid XML and name
+collisions stop generation before existing output is cleaned. Errors during
+processing or validation produce a nonzero exit code; warnings alone do not.
+Links that were already broken in the input are warnings in a generation run and
+errors with `--validate-input`.
+Generation and validation use staging. Publication replaces complete managed
+category directories as one journaled transaction. A second run on the same output is
+rejected. After a crash, the next run restores a consistent output before it starts.
 
 ## License
 

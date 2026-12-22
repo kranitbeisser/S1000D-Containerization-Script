@@ -18,6 +18,11 @@ test*/
 sample*/
 *.sample
 
+# Keep the regression suite versioned.
+!tests/
+!tests/**
+tests/**/__pycache__/
+
 # Analysis reports (optional/scratch)
 zoom_out_report.md
 remediation_spec.md
