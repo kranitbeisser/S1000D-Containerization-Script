@@ -10,7 +10,8 @@
     "container_info_code": {
       "type": "string",
       "default": "914",
-      "description": "The infoCode to use for newly generated container DMs (S1000D specifies '914' for container modules)."
+      "description": "The infoCode to use for newly generated container DMs (S1000D specifies '914' for container modules).",
+      "pattern": "^[A-Za-z0-9]{3}$"
     },
     "use_config_info_code": {
       "type": "boolean",
@@ -20,12 +21,14 @@
     "container_default_dcv": {
       "type": "string",
       "default": "Z",
-      "description": "The default disassemblyCodeVariant to use for the container DM."
+      "description": "The default disassemblyCodeVariant to use for the container DM.",
+      "pattern": "^[A-Za-z0-9]{1,3}$"
     },
     "container_default_sdc": {
       "type": "string",
       "default": "A000",
-      "description": "The default systemDiffCode to use for the container DM."
+      "description": "The default systemDiffCode to use for the container DM.",
+      "pattern": "^[A-Za-z0-9]{1,4}$"
     },
     "create_container_for_single_dms": {
       "type": "boolean",
@@ -63,27 +66,32 @@
     "container_issue_number": {
       "type": "string",
       "default": "001",
-      "description": "A fixed issue number for all new containers."
+      "description": "A fixed issue number for all new containers.",
+      "pattern": "^\\d{3}$"
     },
     "container_inwork_number": {
       "type": "string",
       "default": "00",
-      "description": "A fixed inWork number for all new containers."
+      "description": "A fixed inWork number for all new containers.",
+      "pattern": "^\\d{2}$"
     },
     "container_issue_year": {
       "type": "string",
       "default": "2025",
-      "description": "A fixed year for the issue date of new containers."
+      "description": "A fixed year for the issue date of new containers.",
+      "pattern": "^\\d{4}$"
     },
     "container_issue_month": {
       "type": "string",
       "default": "09",
-      "description": "A fixed month for the issue date of new containers."
+      "description": "A fixed month for the issue date of new containers.",
+      "pattern": "^(0[1-9]|1[0-2])$"
     },
     "container_issue_day": {
       "type": "string",
       "default": "19",
-      "description": "A fixed day for the issue date of new containers."
+      "description": "A fixed day for the issue date of new containers.",
+      "pattern": "^(0[1-9]|[12]\\d|3[01])$"
     },
     "use_fixed_reason_for_update": {
       "type": "boolean",
@@ -119,6 +127,74 @@
       "type": "boolean",
       "default": true,
       "description": "If true, generates human-readable display text within <applic> to satisfy BRDP-S1-00547."
+    },
+    "on_group_conflict": {
+      "type": "string",
+      "enum": [
+        "abort",
+        "skip_group"
+      ],
+      "default": "abort",
+      "description": "What to do when members of a group cannot be merged safely. 'abort' publishes nothing; 'skip_group' publishes the members without a container and reports a warning."
+    },
+    "universal_applic_texts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        "All"
+      ],
+      "description": "Applicability display texts that mean 'applies to all' when no assertions are present (case-insensitive). Any other text without assertions is a group conflict."
+    },
+    "existing_container_issue": {
+      "type": "string",
+      "enum": [
+        "increment",
+        "configured"
+      ],
+      "default": "increment",
+      "description": "Issue number of a container that already exists in the input: 'increment' uses its next issue, 'configured' always uses container_issue_number."
+    },
+    "preserve_status_elements": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "techStandard",
+          "systemBreakdownCode",
+          "functionalItemCode",
+          "functionalItemRef",
+          "productSafety",
+          "remarks"
+        ]
+      },
+      "default": [],
+      "description": "dmStatus elements copied to the container if they are identical in all members."
+    },
+    "retarget_fragment_refs": {
+      "type": "boolean",
+      "default": false,
+      "description": "If false, references to an element inside a member (referredFragment) stay on that member. If true, they point to the container and lose the fragment."
+    },
+    "update_pm_references": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, publication modules (PMC-*) reference the containers instead of the members. Entries that become identical are merged."
+    },
+    "flush_output_to_disk": {
+      "type": "boolean",
+      "default": true,
+      "description": "If true, all files are forced to disk before publication, which protects against power failure."
+    },
+    "max_workers": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "default": null,
+      "description": "Number of worker processes for 300 or more files. null uses all processor cores, 1 disables worker processes."
     }
   },
   "additionalProperties": false

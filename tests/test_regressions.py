@@ -114,7 +114,7 @@ class RegressionTests(unittest.TestCase):
         dirs = {key: self.root / key for key in ('unchanged', 'changed')}
         for path in dirs.values():
             path.mkdir()
-        app.update_dm_references(source, {dmc.get_grouping_key(True): container}, dirs)
+        app.update_dm_references(source, {dmc.get_module_key(): container}, dirs)
         tree = app.etree.parse(str(dirs['changed'] / NAME))
         self.assertEqual(tree.find('.//content/dmRef/dmRefIdent/dmCode').get('infoCode'), '000')
 
@@ -168,7 +168,9 @@ class RegressionTests(unittest.TestCase):
         qa = '<qualityAssurance><firstVerification verificationType="onobject"/></qualityAssurance>'
         source.write_text(module_xml().replace('<dmStatus>', '<dmStatus>' + restrictions + qa), encoding='utf-8')
         dmc = app.parse_dmc_from_filename(NAME)
-        app.create_container_dm([source], dmc, self.root / 'out')
+        container_dmc = app.make_container_dmc([app.scan_module(source)], None)
+        plan = app.plan_container([app.scan_module(source)], container_dmc, app.ApplicabilityIndex())
+        app.create_container_dm(plan, self.root / 'out')
         tree = app.etree.parse(str(self.root / 'out' / dmc.to_filename(True)))
         self.assertEqual(tree.findtext('.//dataDistribution'), 'Restricted distribution')
         self.assertEqual(tree.find('.//firstVerification').get('verificationType'), 'onobject')

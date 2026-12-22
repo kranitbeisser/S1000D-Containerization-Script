@@ -33,7 +33,7 @@ The **S1000D Containerization Script** automates the aggregation of these relate
 
 ## Requirements
 
-- **Python 3.8+**
+- **Python 3.9+**
 - **lxml**: Fast XML processing library
   ```sh
   pip install lxml
@@ -75,6 +75,15 @@ To generate container DMs even for single-member groups:
 python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/output_dms" --create-single-dm-containers
 ```
 
+### Publication Modules
+
+`update_pm_references` in `container_config.json` decides whether publication modules (`PMC-*`) reference the
+containers (`true`, as shipped) or stay unchanged (`false`). To choose differently for a single run:
+
+```sh
+python S1000DContainerizationScript_v2-2-6.py "path/to/input_dms" "path/to/output_dms" --no-update-pm-references
+```
+
 ---
 
 ## Configuration
@@ -110,9 +119,11 @@ Input and output directory trees must not overlap. Input XML basenames must be
 unique across subdirectories, including case differences. Invalid XML and name
 collisions stop generation before existing output is cleaned. Errors during
 processing or validation produce a nonzero exit code; warnings alone do not.
+Links that were already broken in the input are warnings in a generation run and
+errors with `--validate-input`.
 Generation and validation use staging. Publication replaces complete managed
-category directories and rolls back rename failures. This is not crash-atomic;
-do not run concurrent jobs against the same output.
+category directories as one journaled transaction. A second run on the same output is
+rejected. After a crash, the next run restores a consistent output before it starts.
 
 ## License
 

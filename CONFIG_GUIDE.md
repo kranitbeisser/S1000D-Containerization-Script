@@ -12,6 +12,7 @@ This guide details all configuration properties available in `container_config.j
   python S1000DContainerizationScript_v2-2-6.py "input_dir" "output_dir" --config "path/to/custom_config.json"
   ```
 * **Single-DM Containers**: The `--create-single-dm-containers` CLI flag overrides `create_container_for_single_dms` to `true` for a single run without altering the JSON file.
+* **Publication Modules**: `--update-pm-references` and `--no-update-pm-references` override `update_pm_references` for a single run.
 * **Schema Validation & Autocompletion**: A companion JSON schema is provided at [`container_config.schema.json`](container_config.schema.json). Include `"$schema": "./container_config.schema.json"` at the root of your configuration file to enable real-time validation and autocompletion in supported editors (such as VS Code).
 
 ---
@@ -57,3 +58,20 @@ These settings ensure compliance with project-specific Business Rules Exchange (
 | `remove_ident_extension_from_content_refs` | `boolean` | `true` | Project BREX (Referencing) | When `true`, strips the `<identExtension>` child element from all `<dmRefIdent>` structures under the `<content>` section. |
 | `remove_applic_ref_id_from_content_refs` | `boolean` | `true` | Project BREX (Referencing) | When `true`, strips the `applicRefId` attribute from all `<dmRef>` elements within the `<content>` section. Because references cannot be linked to `<referencedApplicGroup>` without this attribute, enabling this flag **automatically disables** `create_referenced_applic_group`. |
 | `generate_applic_display_text` | `boolean` | `true` | **BRDP-S1-00547** | When `true`, generates human-readable applicability annotations (e.g. `type: Mountain bicycle and (model: Mountain storm or model: Brook trekker)`) and populates a `<displayText>` element with `<simplePara>` as the first child of every `<applic>` element in generated containers and `<referencedApplicGroup>` members. |
+
+---
+
+## 4. Merging, References & Execution (v2.3.0)
+
+| Property | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `on_group_conflict` | `"abort"` or `"skip_group"` | `"abort"` | A group conflicts if a member has missing, text-only, malformed or unresolvable applicability, if members differ in `caveat`, `commercialClassification` or `dataRestrictions`, or if a regular module owns the container code. `abort` publishes nothing. `skip_group` publishes the members without a container, keeps references on them and reports a warning. |
+| `universal_applic_texts` | `array of strings` | `["All"]` | Display texts that mean "applies to all" when `<applic>` has no assertions (case-insensitive). An `<applic>` without any text and assertions also counts as universal. |
+| `existing_container_issue` | `"increment"` or `"configured"` | `"increment"` | If the input already has a container for the group, the new one gets the next issue number, or always `container_issue_number`. |
+| `preserve_status_elements` | `array of strings` | `[]` | `<dmStatus>` elements to copy if identical in all members: `techStandard`, `systemBreakdownCode`, `functionalItemCode`, `functionalItemRef`, `productSafety`, `remarks`. |
+| `retarget_fragment_refs` | `boolean` | `false` | `false` keeps references to an element inside a member (`referredFragment`) on that member. `true` points them to the container and removes the fragment. |
+| `update_pm_references` | `boolean` | `false` | `true` makes publication modules (`PMC-*`) reference the containers. Entries that become identical within one parent are merged. |
+| `flush_output_to_disk` | `boolean` | `true` | Forces all files to disk before publication, as protection against power failure. |
+| `max_workers` | `integer` or `null` | `null` | Worker processes for 300 or more files. `null` uses all processor cores, `1` disables worker processes. |
+
+Invalid values, unknown property names and an unreadable configuration file stop the run. Nothing is published in that case.
