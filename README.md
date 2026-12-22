@@ -99,6 +99,9 @@ For the complete specification of all configuration parameters and their default
 
 ## Quality checks and failure behavior
 
+The [technical specification](SPECIFICATION.md) defines the current behavior,
+interfaces, limitations and acceptance criteria for subsequent patches.
+
 Run regression tests with `python -m unittest discover -s tests -v`.
 See [QUALITY_REVIEW.md](QUALITY_REVIEW.md) for fixed defects, remaining findings,
 and the limits of the current validation.
@@ -107,7 +110,9 @@ Input and output directory trees must not overlap. Input XML basenames must be
 unique across subdirectories, including case differences. Invalid XML and name
 collisions stop generation before existing output is cleaned. Errors during
 processing or validation produce a nonzero exit code; warnings alone do not.
-Output is not transactional yet: a runtime failure can leave partial results.
+Generation and validation use staging. Publication replaces complete managed
+category directories and rolls back rename failures. This is not crash-atomic;
+do not run concurrent jobs against the same output.
 
 ## License
 

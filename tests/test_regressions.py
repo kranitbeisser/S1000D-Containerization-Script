@@ -174,6 +174,36 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(tree.find('.//firstVerification').get('verificationType'), 'onobject')
         self.assertIsNone(tree.find('.//exportControl'))
 
+    def test_staging_failure_preserves_previous_output(self):
+        destination = self.root / 'out' / '01_unchanged'
+        destination.mkdir(parents=True)
+        (destination / 'old.xml').write_bytes(b'previous')
+        with self.assertRaises(RuntimeError):
+            with app.staged_output({'unchanged': destination}) as staged:
+                (staged['unchanged'] / 'new.xml').write_bytes(b'new')
+                raise RuntimeError('validation failed')
+        self.assertEqual((destination / 'old.xml').read_bytes(), b'previous')
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+    def test_publish_rename_failure_rolls_back(self):
+        destinations = {str(i): self.root / 'out' / str(i) for i in range(3)}
+        for path in destinations.values():
+            path.mkdir(parents=True)
+            (path / 'old.xml').write_bytes(b'previous')
+        original = Path.rename
+        def rename(path, target):
+            if path.parent.name.startswith('.staging_') and path.name == '1':
+                raise OSError('injected publication failure')
+            return original(path, target)
+        with self.assertRaises(OSError):
+            with patch.object(Path, 'rename', rename):
+                with app.staged_output(destinations) as staged:
+                    for path in staged.values():
+                        (path / 'new.xml').write_bytes(b'new')
+        for path in destinations.values():
+            self.assertEqual((path / 'old.xml').read_bytes(), b'previous')
+            self.assertFalse((path / 'new.xml').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

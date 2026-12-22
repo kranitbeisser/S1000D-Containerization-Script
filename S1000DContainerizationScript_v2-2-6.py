@@ -87,6 +87,8 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
@@ -135,7 +137,7 @@ class ScriptConfig:
 
     def __init__(self, config_dict=None):
         config_dict = config_dict or {}
-        
+
         # 1. Warn on unknown keys
         for key in config_dict:
             if key != "$schema" and key not in self._DEFAULTS:
@@ -170,32 +172,32 @@ class ScriptConfig:
         self.container_default_sdc = str(validated["container_default_sdc"]).strip().upper()
         self.create_container_for_single_dms = bool(validated["create_container_for_single_dms"])
         self.create_referenced_applic_group = bool(validated["create_referenced_applic_group"])
-        
+
         self.excluded_info_codes = [str(c).strip().upper() for c in validated["excluded_info_codes"]]
-        
+
         self.override_rpc_enterprise_code = validated["override_rpc_enterprise_code"]
         if self.override_rpc_enterprise_code is not None:
             self.override_rpc_enterprise_code = str(self.override_rpc_enterprise_code).strip()
-            
+
         self.override_originator_enterprise_code = validated["override_originator_enterprise_code"]
         if self.override_originator_enterprise_code is not None:
             self.override_originator_enterprise_code = str(self.override_originator_enterprise_code).strip()
-        
+
         self.container_issue_number = str(validated["container_issue_number"]).strip()
         self.container_inwork_number = str(validated["container_inwork_number"]).strip()
         self.container_issue_year = str(validated["container_issue_year"]).strip()
         self.container_issue_month = str(validated["container_issue_month"]).strip()
         self.container_issue_day = str(validated["container_issue_day"]).strip()
-        
+
         self.use_fixed_reason_for_update = bool(validated["use_fixed_reason_for_update"])
         self.fixed_reason_for_update_text = str(validated["fixed_reason_for_update_text"])
-            
+
         self.remove_issue_info_from_content_refs = bool(validated["remove_issue_info_from_content_refs"])
         self.remove_language_from_content_refs = bool(validated["remove_language_from_content_refs"])
         self.remove_ident_extension_from_content_refs = bool(validated["remove_ident_extension_from_content_refs"])
         self.remove_applic_ref_id_from_content_refs = bool(validated["remove_applic_ref_id_from_content_refs"])
         self.generate_applic_display_text = bool(validated["generate_applic_display_text"])
-        
+
         # Cross-checks
         if self.remove_applic_ref_id_from_content_refs and self.create_referenced_applic_group:
             logging.warning("remove_applic_ref_id_from_content_refs is enabled. "
@@ -240,7 +242,7 @@ class Dmc:
     inwork: str
     learn_code: Optional[str] = None
     learn_event_code: Optional[str] = None
-    
+
     def get_grouping_key(self, use_container_info_code=False) -> Tuple:
         """
         Returns the tuple of attributes used for grouping DMs into containers.
@@ -272,20 +274,20 @@ class Dmc:
         info_code_variant = self.info_code_variant
         dcv = config.container_default_dcv if is_container else self.disassy_code_variant
         sdc = config.container_default_sdc if is_container else self.system_diff_code
-        
+
         # Format language code to xx-XX
         lang_parts = self.language.split('-')
         if len(lang_parts) != 2:
             lang_parts = self.language.split('_')
         formatted_lang = f"{lang_parts[0].lower()}-{lang_parts[1].upper()}" if len(lang_parts) == 2 else self.language
-        
+
         lc_suffix = ""
         if not is_container:
             if self.learn_code:
                 lc_suffix += f"-{self.learn_code}"
                 if self.learn_event_code:
                     lc_suffix += self.learn_event_code
-            
+
         return (f"DMC-{self.model_ident_code}-{sdc}-"
                 f"{self.system_code}-{self.sub_system_code}{self.sub_sub_system_code}-"
                 f"{self.assy_code}-{self.disassy_code}{dcv}-{info_code}"
@@ -309,11 +311,11 @@ def setup_logging(log_dir: Path, debug: bool):
     """
     global DEBUG_MODE
     DEBUG_MODE = debug
-    
+
     log_level = logging.DEBUG if DEBUG_MODE else logging.INFO
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / f"container_script_{datetime.now():%Y%m%d_%H%M%S}.log"
-    
+
     logging.basicConfig(
         level=log_level,
         format="%(asctime)s [%(levelname)-7s] [%(threadName)-10s] %(message)s",
@@ -411,9 +413,10 @@ def read_xml_file(file_path: Path) -> Tuple[Optional[str], Optional[etree._Eleme
         if '<?xml' not in header:
             parse_header = '<?xml version="1.0" encoding="UTF-8"?>\n' + header
 
-        parser = etree.XMLParser(remove_blank_text=False, recover=False, resolve_entities=False)
+        parser = etree.XMLParser(remove_blank_text=False, recover=False,
+                                 resolve_entities=False, no_network=True, huge_tree=False)
         tree = etree.fromstring((parse_header + body).encode('utf-8'), parser)
-        
+
         return header, tree
     except Exception as e:
         logging.error(f"Failed to read or parse file {file_path}: {e}")
@@ -433,7 +436,7 @@ def write_xml_file(tree: etree._Element, header: str, output_path: Path, pretty_
     except Exception as e:
         logging.error(f"Failed to write XML file to {output_path}: {e}")
         raise
-        
+
 def parse_dmc_from_filename(filename: str) -> Optional[Dmc]:
     """
     Parses an S1000D filename to extract its DMC components.
@@ -454,7 +457,7 @@ def parse_dmc_from_filename(filename: str) -> Optional[Dmc]:
     if not match:
         logging.warning(f"Filename '{filename}' does not match S1000D DMC pattern.")
         return None
-    
+
     parts = match.groupdict()
     lc = parts.get('lc')
     learn_code = None
@@ -478,7 +481,7 @@ def parse_dmc_from_filename(filename: str) -> Optional[Dmc]:
         learn_code=learn_code,
         learn_event_code=learn_event_code
     )
-    
+
 def find_and_group_modules(input_dir: Path, create_single_dm_containers: bool) -> Dict[Tuple, List[Path]]:
     """
     Scans the input directory for XML files, parses their DMCs, filters out containers and excluded infoCodes,
@@ -489,7 +492,7 @@ def find_and_group_modules(input_dir: Path, create_single_dm_containers: bool) -
     if not all_xml_files:
         logging.warning("No XML files found in the input directory.")
         return {}
-        
+
     dm_code_to_best: Dict[Tuple, Tuple[Tuple[int, int], Path, Dmc]] = {}
 
     with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="DMC_Parser") as executor:
@@ -498,7 +501,7 @@ def find_and_group_modules(input_dir: Path, create_single_dm_containers: bool) -
             dmc = future.result()
             if dmc is None:
                 continue
-            
+
             # 1. Filter out existing containers
             if dmc.disassy_code_variant.upper() == config.container_default_dcv:
                 logging.debug(f"Skipping {dmc.to_filename()}: it is a container.")
@@ -528,7 +531,7 @@ def find_and_group_modules(input_dir: Path, create_single_dm_containers: bool) -
                 dm_code_to_best[core_key] = (issue_val, file_path, dmc)
 
     dm_map = {path: dmc for _, path, dmc in dm_code_to_best.values()}
-    
+
     groups = {}
     for path, dmc in dm_map.items():
         key = dmc.get_grouping_key(use_container_info_code=True)
@@ -539,14 +542,14 @@ def find_and_group_modules(input_dir: Path, create_single_dm_containers: bool) -
     # Sort files in each group deterministically
     for key in groups:
         groups[key].sort(key=lambda p: p.name)
-        
+
     if create_single_dm_containers:
         logging.info("Container generation for single DMs is enabled. All groups will be processed.")
         final_groups = groups
     else:
         logging.info("Container generation for single DMs is disabled. Filtering groups with only one member.")
         final_groups = {k: v for k, v in groups.items() if len(v) > 1}
-        
+
     logging.info(f"Found {len(all_xml_files)} total XML files, processed {len(dm_map)} valid DMs for grouping.")
     logging.info(f"Identified {len(final_groups)} groups for containerization.")
     return final_groups
@@ -559,15 +562,15 @@ def extract_applic_logic(applic_elem: Optional[etree._Element]) -> Tuple[bool, O
     """
     if applic_elem is None:
         return False, None
-        
+
     logic_children = [clean_applic_logic_node(c) for c in applic_elem if isinstance(c.tag, str) and c.tag in ('assert', 'evaluate', 'assign')]
     logic_children = [c for c in logic_children if c is not None]
     if not logic_children:
         return False, None
-        
+
     if len(logic_children) == 1:
         return True, logic_children[0]
-    
+
     # Multiple logic children at root of applic imply an implicit 'and'
     and_eval = etree.Element("evaluate", andOr="and")
     for c in logic_children:
@@ -583,7 +586,7 @@ def aggregate_applicability(group_files: List[Path]) -> etree._Element:
     Returns an <applic> element (empty <applic/> if universal).
     """
     dm_logics: List[etree._Element] = []
-    
+
     for dm_path in sorted(group_files):
         _, tree = read_xml_file(dm_path)
         if tree is not None:
@@ -613,7 +616,7 @@ def aggregate_applicability(group_files: List[Path]) -> etree._Element:
             child_c14n = etree.tostring(child, method="c14n")
             if all(any(etree.tostring(other_child, method="c14n") == child_c14n for other_child in other_logic) for other_logic in dm_logics[1:]):
                 common_candidates.append(deepcopy(child))
-                
+
         if common_candidates:
             common_c14n_set = {etree.tostring(c, method="c14n") for c in common_candidates}
             has_unrestricted_common = False
@@ -713,7 +716,7 @@ def generate_applicability_text(element) -> str:
         if prop_ident and prop_value:
             return f"{prop_ident}: {prop_value}"
         return prop_ident or prop_value or ''
-            
+
     elif tag == 'assign':
         prop_ident = attrib.get('applicPropertyIdent', '')
         prop_value = attrib.get('applicPropertyValue', '')
@@ -728,12 +731,12 @@ def generate_applicability_text(element) -> str:
             child_text = generate_applicability_text(child)
             if child_text:
                 parts.append(child_text)
-        
+
         joined_text = f" {operator} ".join(parts)
         if len(parts) > 1:
             return f"({joined_text})"
         return joined_text
-    
+
     return ''
 
 def generate_container_display_text(applic_element) -> str:
@@ -790,10 +793,10 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
     Creates a new container data module XML structure.
     """
     logging.info(f"Generating new container: {container_dmc.to_filename(is_container=True)}")
-    
+
     sorted_files = sorted(group_files, key=lambda p: p.name)
     primary_target_path = sorted_files[0]
-        
+
     _, primary_tree = read_xml_file(primary_target_path)
     if primary_tree is None:
         raise ValueError(f"Cannot parse primary target {primary_target_path}")
@@ -801,7 +804,7 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
     XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
     nsmap = {k: v for k, v in primary_tree.nsmap.items() if k}
     nsmap['xsi'] = XSI_NS
-    
+
     dmodule = etree.Element("dmodule", nsmap=nsmap)
     # Dynamically detect schema location from primary source DM
     orig_schema = primary_tree.get(f"{{{XSI_NS}}}noNamespaceSchemaLocation") or primary_tree.get("noNamespaceSchemaLocation")
@@ -813,11 +816,11 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
 
     ident_section = etree.SubElement(dmodule, "identAndStatusSection")
     content_section = etree.SubElement(dmodule, "content")
-    
+
     original_ident = primary_tree.find(".//identAndStatusSection")
     if original_ident is not None:
         ident_section[:] = deepcopy(original_ident[:])
-        
+
         # Remove identExtension from container dmIdent if present
         dm_ident_elem = ident_section.find(".//dmIdent")
         if dm_ident_elem is not None:
@@ -830,7 +833,7 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
             new_dm_status = etree.Element("dmStatus")
             issue_type = "new" if config.container_issue_number == "001" else "revised"
             new_dm_status.set("issueType", issue_type)
-            
+
             # --- Handle RPC and Originator overrides before copying ---
             rpc_elem = old_dm_status.find(".//responsiblePartnerCompany")
             if rpc_elem is not None and config.override_rpc_enterprise_code:
@@ -861,7 +864,7 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
             else:
                 for old_rfu in old_dm_status.findall(".//reasonForUpdate"):
                     rfu_elems.append(deepcopy(old_rfu))
-            
+
             if elements_to_keep["security"] is not None: new_dm_status.append(elements_to_keep["security"])
             if dr_elem is not None:
                 new_dm_status.append(deepcopy(dr_elem))
@@ -869,19 +872,19 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
             if elements_to_keep["responsiblePartnerCompany"] is not None: new_dm_status.append(elements_to_keep["responsiblePartnerCompany"])
             if elements_to_keep["originator"] is not None: new_dm_status.append(elements_to_keep["originator"])
             if elements_to_keep["applicCrossRefTableRef"] is not None: new_dm_status.append(elements_to_keep["applicCrossRefTableRef"])
-            
+
             # Handle aggregated applicability and human-readable text generation
             if config.generate_applic_display_text:
                 ensure_applic_display_text(aggregated_applic)
             new_dm_status.append(aggregated_applic)
-                
+
             if elements_to_keep["brexDmRef"] is not None: new_dm_status.append(elements_to_keep["brexDmRef"])
             for qa in elements_to_keep["qualityAssurance"]:
                 new_dm_status.append(qa)
             if elements_to_keep["skillLevel"] is not None: new_dm_status.append(elements_to_keep["skillLevel"])
             for rfu_elem in rfu_elems:
                 new_dm_status.append(rfu_elem)
-            
+
             old_dm_status.getparent().replace(old_dm_status, new_dm_status)
 
         issue_info_elem = ident_section.find(".//issueInfo")
@@ -909,15 +912,15 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
     refs_block = etree.Element("refs")
     DMC_FIELD_TO_ATTR_MAP = {f.name:(''.join(word.capitalize() for word in f.name.split('_'))) for f in fields(Dmc)}
     for f, n in DMC_FIELD_TO_ATTR_MAP.items(): DMC_FIELD_TO_ATTR_MAP[f] = n[0].lower() + n[1:]
-    
+
     applic_id_counter = 1
     referenced_applic_group = etree.Element("referencedApplicGroup")
-    
+
     for dm_path in sorted_files:
         dmc_target = parse_dmc_from_filename(dm_path.name)
         if dmc_target:
             dm_ref = etree.SubElement(refs_block, "dmRef")
-            
+
             target_applic_elem = None
             if config.create_referenced_applic_group and not config.remove_applic_ref_id_from_content_refs:
                 _, target_tree = read_xml_file(dm_path)
@@ -934,14 +937,14 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
                     ensure_applic_display_text(applic_copy)
                 referenced_applic_group.append(applic_copy)
                 applic_id_counter += 1
-            
+
             dm_ref_ident = etree.SubElement(dm_ref, "dmRefIdent")
             dm_code = etree.SubElement(dm_ref_ident, "dmCode")
             for field_name, attr_name in DMC_FIELD_TO_ATTR_MAP.items():
                 value = getattr(dmc_target, field_name, None)
                 if value is not None and attr_name not in ["language", "issue", "inwork"]:
                     dm_code.set(attr_name, value)
-            
+
             if not config.remove_issue_info_from_content_refs:
                 issue_info = etree.SubElement(dm_ref_ident, "issueInfo")
                 issue_info.set("issueNumber", dmc_target.issue)
@@ -959,10 +962,10 @@ def create_container_dm(group_files: List[Path], container_dmc: Dmc, output_dir:
     content_section.append(refs_block)
     if config.create_referenced_applic_group and not config.remove_applic_ref_id_from_content_refs and len(referenced_applic_group) > 0:
         content_section.append(referenced_applic_group)
-    
+
     container_element = etree.SubElement(content_section, "container")
     container_element.append(deepcopy(refs_block))
-    
+
     strip_structural_whitespace(dmodule)
     etree.indent(dmodule, space="  ")
     header = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE dmodule []>\n'
@@ -1036,19 +1039,19 @@ def update_dm_references(source_path: Path, container_map: Dict[Tuple, Dmc], out
 
                         if points_to_container:
                             container_dmc = container_map[ref_grouping_key]
-                            
+
                             new_sdc = container_dmc.system_diff_code
                             new_dcv = container_dmc.disassy_code_variant
                             new_ic = container_dmc.info_code
                             new_icv = container_dmc.info_code_variant
 
-                            if (dm_code.get("systemDiffCode") != new_sdc or 
-                                dm_code.get("disassyCodeVariant") != new_dcv or 
+                            if (dm_code.get("systemDiffCode") != new_sdc or
+                                dm_code.get("disassyCodeVariant") != new_dcv or
                                 (config.use_config_info_code and dm_code.get("infoCode") != new_ic) or
                                 (config.use_config_info_code and dm_code.get("infoCodeVariant") != new_icv) or
                                 dm_code.get("learnCode") is not None or
                                 dm_code.get("learnEventCode") is not None):
-                                
+
                                 dm_code.set("systemDiffCode", new_sdc)
                                 dm_code.set("disassyCodeVariant", new_dcv)
                                 if config.use_config_info_code:
@@ -1070,7 +1073,7 @@ def update_dm_references(source_path: Path, container_map: Dict[Tuple, Dmc], out
                             container_dmc = container_map[ref_grouping_key]
                             issue_info = dm_ref_ident.find("issueInfo")
                             if issue_info is not None:
-                                if (issue_info.get("issueNumber") != container_dmc.issue or 
+                                if (issue_info.get("issueNumber") != container_dmc.issue or
                                     issue_info.get("inWork") != container_dmc.inwork):
                                     issue_info.set("issueNumber", container_dmc.issue)
                                     issue_info.set("inWork", container_dmc.inwork)
@@ -1116,7 +1119,7 @@ def run_validation(all_files: List[Path], group_key_to_container: Dict[Tuple, Dm
     """
     issues = []
     all_filenames = {f.name.lower() for f in all_files}
-    
+
     # Cache available DMC core signatures for references where issueInfo is omitted
     available_dmcs: Set[Tuple] = set()
     for f in all_files:
@@ -1130,7 +1133,7 @@ def run_validation(all_files: List[Path], group_key_to_container: Dict[Tuple, Dm
                 dmc.info_code_variant, dmc.item_location_code, dmc.learn_code,
                 dmc.learn_event_code, dmc.language.upper()
             ))
-    
+
     with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Validator") as executor:
         future_to_file = {executor.submit(validate_single_dm, f, all_filenames, available_dmcs, group_key_to_container): f for f in all_files}
         for future in as_completed(future_to_file):
@@ -1144,7 +1147,7 @@ def run_validation(all_files: List[Path], group_key_to_container: Dict[Tuple, Dm
                     source_file=future_to_file[future].name, line_number=0,
                     severity="ERROR", problem_type="VALIDATION_ERROR", details=str(e)
                 ))
-    
+
     return sorted(issues, key=lambda i: (i.source_file, i.line_number, i.problem_type, i.details))
 
 def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs: Set[Tuple], group_key_to_container: Dict[Tuple, Dmc]) -> List[ValidationIssue]:
@@ -1160,7 +1163,7 @@ def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs:
     file_dmc = parse_dmc_from_filename(file_path.name)
     is_container = (file_dmc is not None and file_dmc.disassy_code_variant.upper() == config.container_default_dcv)
     source_language = file_dmc.language if file_dmc else "en-US"
-        
+
     dm_refs = tree.findall(".//dmRef")
     for dm_ref in dm_refs:
         dm_code = dm_ref.find(".//dmRefIdent/dmCode")
@@ -1187,7 +1190,7 @@ def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs:
                 language = f"{lang_elem.get('languageIsoCode')}-{lang_elem.get('countryIsoCode')}"
             else:
                 language = source_language
-            
+
             def _attr_upper(elem, attr):
                 val = elem.get(attr)
                 return val.upper() if isinstance(val, str) else val
@@ -1203,12 +1206,12 @@ def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs:
                 disassy_code_variant=_attr_upper(dm_code, "disassyCodeVariant"),
                 info_code=_attr_upper(dm_code, "infoCode"),
                 info_code_variant=_attr_upper(dm_code, "infoCodeVariant"),
-                item_location_code=_attr_upper(dm_code, "itemLocationCode"), 
+                item_location_code=_attr_upper(dm_code, "itemLocationCode"),
                 issue=issue or "000", inwork=inwork or "00", language=language,
                 learn_code=_attr_upper(dm_code, "learnCode"),
                 learn_event_code=_attr_upper(dm_code, "learnEventCode")
             )
-            
+
             # 1. Check for Broken Links
             link_exists = False
             if has_issue_info:
@@ -1265,7 +1268,7 @@ def validate_single_dm(file_path: Path, all_filenames: Set[str], available_dmcs:
 
         except (TypeError, AttributeError) as e:
             logging.debug(f"Could not validate a dmRef in {file_path.name} due to missing attributes: {e}")
-    
+
     if not issues:
         issues.append(ValidationIssue(
             source_file=file_path.name, line_number=0, severity="OK",
@@ -1289,8 +1292,12 @@ def generate_html_report(issues: List[ValidationIssue], log_dir: Path, scanned_f
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>S1000D Validation Report</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
+        body {{ margin: 2rem; color: #1f2937; background: #f3f4f6; }}
+        table {{ width: 100%; border-collapse: collapse; background: white; }}
+        th, td {{ padding: .65rem; border: 1px solid #d1d5db; text-align: left; }}
+        select, input {{ padding: .4rem; margin: .4rem 0; }}
+        #summary {{ display: flex; gap: 2rem; }}
         body {{ font-family: sans-serif; }}
         .severity-error {{ background-color: #fecaca; }}
         .severity-warning {{ background-color: #fef08a; }}
@@ -1369,7 +1376,7 @@ def generate_html_report(issues: List[ValidationIssue], log_dir: Path, scanned_f
 
     <script>
         const issues = {issues_json};
-        
+
         const tableBody = document.getElementById('results-table');
         const severityFilter = document.getElementById('severity-filter');
         const typeFilter = document.getElementById('type-filter');
@@ -1426,7 +1433,7 @@ def generate_html_report(issues: List[ValidationIssue], log_dir: Path, scanned_f
             const filtered = issues.filter(issue => {{
                 const severityMatch = severity === 'all' || issue.severity === severity;
                 const typeMatch = type === 'all' || issue.problem_type === type;
-                const searchMatch = search === '' || 
+                const searchMatch = search === '' ||
                                     issue.details.toLowerCase().includes(search) ||
                                     issue.source_file.toLowerCase().includes(search);
                 return severityMatch && typeMatch && searchMatch;
@@ -1452,6 +1459,49 @@ def generate_html_report(issues: List[ValidationIssue], log_dir: Path, scanned_f
     logging.info("HTML report generation complete.")
 
 
+@contextmanager
+def staged_output(destinations):
+    """Publish validated categories with rollback; not crash-atomic."""
+    root = next(iter(destinations.values())).parent.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix='.staging_', dir=root))
+    backup = Path(tempfile.mkdtemp(prefix='.backup_', dir=root))
+    staged = {key: stage / path.name for key, path in destinations.items()}
+    saved, installed = [], []
+    preserve_backup = False
+    try:
+        for path in staged.values():
+            path.mkdir()
+        yield staged
+        try:
+            for key, destination in destinations.items():
+                if destination.resolve().parent != root:
+                    raise ValueError(f'Unsafe output category: {destination}')
+                if destination.exists():
+                    destination.rename(backup / destination.name)
+                    saved.append(destination)
+                staged[key].rename(destination)
+                installed.append((key, destination))
+        except BaseException:
+            try:
+                for key, destination in reversed(installed):
+                    destination.rename(staged[key])
+                for destination in reversed(saved):
+                    (backup / destination.name).rename(destination)
+            except BaseException:
+                preserve_backup = True
+                logging.exception('Rollback failed; recover previous output from %s', backup)
+            raise
+    finally:
+        # Only remove directories allocated by this invocation under this root.
+        for path in (stage, backup):
+            if path == backup and preserve_backup:
+                continue
+            if path.resolve().parent != root or not path.name.startswith(('.staging_', '.backup_')):
+                raise ValueError(f'Unsafe cleanup path: {path}')
+            shutil.rmtree(path)
+
+
 def main():
     """Main function to drive the script execution."""
     parser = argparse.ArgumentParser(description="S1000D Container Generation and Reference Update Script.")
@@ -1462,7 +1512,7 @@ def main():
     parser.add_argument("--debug", action="store_true", help="Enable verbose debug logging.")
     parser.add_argument("--validate-input", action="store_true", help="Validate input without changing XML files. Writes logs and a validation report.")
     parser.add_argument("--create-single-dm-containers", action="store_true", help="Create a container even for single, non-grouped data modules. Overrides the config variable.")
-    
+
     args = parser.parse_args()
 
     # 1. Setup logging first so all subsequent operations (including config loading) are logged properly
@@ -1473,11 +1523,11 @@ def main():
     config = ScriptConfig.load_from_file(args.config)
 
     should_create_for_single = config.create_container_for_single_dms or args.create_single_dm_containers
-    
+
     if not args.input_dir.is_dir():
         logging.error(f"Input directory not found: {args.input_dir}")
         sys.exit(1)
-        
+
     try:
         resolved_input = args.input_dir.resolve()
         resolved_output = args.output_dir.resolve()
@@ -1499,9 +1549,9 @@ def main():
         "changed": args.output_dir / "02_changed_reference",
         "new_container": args.output_dir / "04_new_container"
     }
-    
+
     logging.info(f"Input directory: {args.input_dir}")
-    
+
     dm_groups = find_and_group_modules(args.input_dir, should_create_for_single)
     group_key_to_container_dmc = {}
 
@@ -1520,7 +1570,7 @@ def main():
                 item_location_code=base_dmc.item_location_code, language=base_dmc.language,
                 issue=config.container_issue_number, inwork=config.container_inwork_number
             )
-            
+
     # --- Validation-Only Mode for Input ---
     if args.validate_input:
         logging.info("Input-only validation mode enabled. Running checks...")
@@ -1555,80 +1605,73 @@ def main():
         if d.resolve().parent != resolved_output:
             logging.error(f"Output category resolves outside output directory: {d}")
             sys.exit(1)
-    for d in output_dirs.values():
-        d.mkdir(parents=True, exist_ok=True)
-        for stale_file in d.glob("*.xml"):
-            try:
-                stale_file.unlink()
-            except Exception as e:
-                logging.error(f"Failed to remove stale output file {stale_file}: {e}")
-                sys.exit(1)
-    
-    if not dm_groups:
-        logging.info("No groups found for containerization. Proceeding to reference update scan.")
-    
-    generation_failed = False
-    try:
-        with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Container-Gen") as executor:
-            futures = {executor.submit(create_container_dm, files, group_key_to_container_dmc[key], output_dirs["new_container"]) for key, files in dm_groups.items()}
-            for future in as_completed(futures):
-                try:
-                    future.result()
-                except Exception as e:
-                    logging.error(f"An error occurred during container generation: {e}")
-                    generation_failed = True
-    except KeyboardInterrupt:
-        logging.warning("Container generation interrupted by user. Shutting down...")
-        executor.shutdown(wait=False, cancel_futures=True)
-        sys.exit(1)
+    with staged_output(output_dirs) as output_dirs:
+        if not dm_groups:
+            logging.info("No groups found for containerization. Proceeding to reference update scan.")
 
-    if generation_failed:
-        logging.error("Container generation failed; reference updates will not run.")
-        sys.exit(1)
+        generation_failed = False
+        try:
+            with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Container-Gen") as executor:
+                futures = {executor.submit(create_container_dm, files, group_key_to_container_dmc[key], output_dirs["new_container"]) for key, files in dm_groups.items()}
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except Exception as e:
+                        logging.error(f"An error occurred during container generation: {e}")
+                        generation_failed = True
+        except KeyboardInterrupt:
+            logging.warning("Container generation interrupted by user. Shutting down...")
+            executor.shutdown(wait=False, cancel_futures=True)
+            sys.exit(1)
 
-    logging.info("Starting reference update process...")
-    update_failed = False
-    
-    non_container_source_files = []
-    for f in all_source_files:
-        dmc = parse_dmc_from_filename(f.name)
-        if dmc is None or dmc.disassy_code_variant.upper() != config.container_default_dcv:
-            non_container_source_files.append(f)
-        else:
-            # Check if this existing container is being regenerated in 04_new_container
-            cont_key = dmc.get_grouping_key(use_container_info_code=True)
-            if cont_key in group_key_to_container_dmc:
-                logging.debug(f"Skipping {f.name} from unchanged folder: it is regenerated in new_container.")
+        if generation_failed:
+            logging.error("Container generation failed; reference updates will not run.")
+            sys.exit(1)
+
+        logging.info("Starting reference update process...")
+        update_failed = False
+
+        non_container_source_files = []
+        for f in all_source_files:
+            dmc = parse_dmc_from_filename(f.name)
+            if dmc is None or dmc.disassy_code_variant.upper() != config.container_default_dcv:
+                non_container_source_files.append(f)
             else:
-                logging.debug(f"Preserving existing un-grouped container {f.name} in unchanged folder.")
-                try:
-                    shutil.copy(f, output_dirs["unchanged"] / f.name)
-                except Exception as e:
-                    logging.error(f"Failed to copy existing container {f.name} to unchanged directory: {e}")
-                    update_failed = True
+                # Check if this existing container is being regenerated in 04_new_container
+                cont_key = dmc.get_grouping_key(use_container_info_code=True)
+                if cont_key in group_key_to_container_dmc:
+                    logging.debug(f"Skipping {f.name} from unchanged folder: it is regenerated in new_container.")
+                else:
+                    logging.debug(f"Preserving existing un-grouped container {f.name} in unchanged folder.")
+                    try:
+                        shutil.copy(f, output_dirs["unchanged"] / f.name)
+                    except Exception as e:
+                        logging.error(f"Failed to copy existing container {f.name} to unchanged directory: {e}")
+                        update_failed = True
 
-    try:
-        with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Ref-Update") as executor:
-            futures = {executor.submit(update_dm_references, f, group_key_to_container_dmc, output_dirs) for f in non_container_source_files}
-            for future in as_completed(futures):
-                try:
-                    future.result()
-                except Exception as e:
-                    logging.error(f"An error occurred during reference update: {e}")
-                    update_failed = True
-    except KeyboardInterrupt:
-        logging.warning("Reference updates interrupted by user. Shutting down...")
-        executor.shutdown(wait=False, cancel_futures=True)
-        sys.exit(1)
+        try:
+            with ThreadPoolExecutor(max_workers=os.cpu_count(), thread_name_prefix="Ref-Update") as executor:
+                futures = {executor.submit(update_dm_references, f, group_key_to_container_dmc, output_dirs) for f in non_container_source_files}
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except Exception as e:
+                        logging.error(f"An error occurred during reference update: {e}")
+                        update_failed = True
+        except KeyboardInterrupt:
+            logging.warning("Reference updates interrupted by user. Shutting down...")
+            executor.shutdown(wait=False, cancel_futures=True)
+            sys.exit(1)
 
-    # --- Final Validation of Output ---
-    logging.info("Starting final validation of the output directory...")
-    all_output_files = list(args.output_dir.rglob("*.xml"))
-    output_issues = run_validation(all_output_files, group_key_to_container_dmc)
-    generate_html_report(output_issues, args.logs_dir, len(all_output_files))
-    logging.info("Script execution and final validation complete.")
-    if update_failed or any(i.severity == "ERROR" for i in output_issues):
-        sys.exit(1)
+        # --- Final Validation of Output ---
+        logging.info("Starting final validation of the output directory...")
+        all_output_files = [f for d in output_dirs.values() for f in d.rglob("*.xml")]
+        output_issues = run_validation(all_output_files, group_key_to_container_dmc)
+        generate_html_report(output_issues, args.logs_dir, len(all_output_files))
+        logging.info("Script execution and final validation complete.")
+        if update_failed or any(i.severity == "ERROR" for i in output_issues):
+            sys.exit(1)
+
 
 
 if __name__ == "__main__":
